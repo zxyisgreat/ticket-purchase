@@ -1,0 +1,26 @@
+{
+  // Appium 服务器地址
+  "server_url": "http://127.0.0.1:4723",
+  // 搜索关键词（damai_app.py 使用）
+  "keyword": "示例演出",
+  // 观演人姓名列表（与大麦 App 中实名信息一致）
+  "users": [
+    "观演人1",
+    "观演人2"
+  ],
+  // 演出城市
+  "city": "深圳",
+  // 演出日期
+  "date": "12.06",
+  // 票价文本（用于文本回退匹配）
+  "price": "看台799元",
+  // 票价在容器中的索引（从 0 开始）
+  "price_index": 0,
+  // 是否自动提交订单（建议先设为 false 演练）
+  "if_commit_order": false,
+  // Android 设备系统版本与设备名称
+  "platform_version": "10",
+  "device_name": "emulator-5554",
+  // 失败后最大重试次数
+  "max_retries": 3
+}

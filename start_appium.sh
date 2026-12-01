@@ -4,15 +4,43 @@
 
 echo "🚀 启动大麦抢票环境..."
 
-# 设置Android环境变量
-export ANDROID_HOME=/Users/shengwang/Library/Android/sdk
-export ANDROID_SDK_ROOT=/Users/shengwang/Library/Android/sdk
+# 自动检测 Android SDK 路径
+detect_android_sdk() {
+    local candidates=(
+        "${ANDROID_HOME:-}"
+        "${ANDROID_SDK_ROOT:-}"
+        "$HOME/Library/Android/sdk"
+        "$HOME/Android/Sdk"
+        "/opt/android-sdk"
+    )
+    for dir in "${candidates[@]}"; do
+        if [ -n "$dir" ] && [ -d "$dir" ]; then
+            echo "$dir"
+            return 0
+        fi
+    done
+    return 1
+}
+
+SDK_PATH=$(detect_android_sdk || true)
+if [ -z "$SDK_PATH" ]; then
+    echo "❌ 未找到 Android SDK，请先设置 ANDROID_HOME 或 ANDROID_SDK_ROOT"
+    exit 1
+fi
+
+export ANDROID_HOME="$SDK_PATH"
+export ANDROID_SDK_ROOT="$SDK_PATH"
+export PATH="$ANDROID_HOME/platform-tools:$PATH"
 
 echo "✅ 环境变量已设置"
 echo "   ANDROID_HOME: $ANDROID_HOME"
 echo "   ANDROID_SDK_ROOT: $ANDROID_SDK_ROOT"
 
 # 检查Node.js版本
+if ! command -v node &> /dev/null; then
+    echo "❌ Node.js 未安装，请先安装 Node.js 20.19.0+"
+    exit 1
+fi
 NODE_VERSION=$(node --version | cut -d'v' -f2)
 echo "📦 Node.js版本: $NODE_VERSION"
 
@@ -25,11 +53,11 @@ fi
 
 # 检查Android设备
 echo "📱 检查Android设备..."
-DEVICES=$(adb devices | grep -c "device$")
-if [ $DEVICES -eq 0 ]; then
+DEVICES=$(adb devices | grep -c "device$" || true)
+if [ "$DEVICES" -eq 0 ]; then
     echo "⚠️  未检测到Android设备"
     echo "   请启动模拟器或连接真机"
-    echo "   启动模拟器: /Users/shengwang/Library/Android/sdk/emulator/emulator -avd Medium_Phone_API_36.0"
+    echo "   启动模拟器示例: \"$ANDROID_HOME/emulator/emulator\" -avd <YourAVDName>"
     exit 1
 else
     echo "✅ 检测到 $DEVICES 个Android设备"

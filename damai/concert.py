@@ -8,19 +8,42 @@ __Created__ = 2023/10/10 17:00
 
 import os.path
 import pickle
+import sys
 import time
 from time import sleep
 
 from selenium import webdriver
+from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
-from check_environment import get_chromedriver_path
+from selenium.webdriver.support import expected_conditions as EC
+from selenium.webdriver.support.ui import WebDriverWait
+
+try:
+    from .check_environment import get_chromedriver_path
+except ImportError:
+    from check_environment import get_chromedriver_path
+
+
+def _xpath_literal(text: str) -> str:
+    """将任意字符串安全转义为 XPath 字符串字面量。"""
+    if "'" not in text:
+        return f"'{text}'"
+    if '"' not in text:
+        return f'"{text}"'
+    parts = text.split("'")
+    return "concat(" + ", \"'\", ".join(f"'{part}'" for part in parts) + ")"
 
 
 class Concert:
-    def __init__(self, config):
+    def __init__(self, config, driver=None):
         self.config = config
         self.status = 0  # 状态,表示如今进行到何种程度
         self.login_method = 1  # {0:模拟登录,1:Cookie登录}自行选择登录方式
+        self.cookie_path = getattr(config, "cookie_path", "damai_cookies.pkl")
+
+        if driver is not None:
+            self.driver = driver
+            return
 
         # 环境检查：自动安装/验证 ChromeDriver
         print("⏳ 正在检查 Chrome 环境...")
@@ -30,13 +53,12 @@ class Concert:
         except RuntimeError as e:
             print(f"✗ 环境检查失败: {e}")
             print("\n建议运行: python damai/check_environment.py")
-            exit(1)
+            sys.exit(1)
 
         chrome_options = webdriver.ChromeOptions()
         chrome_options.add_experimental_option("excludeSwitches", ['enable-automation'])
         chrome_options.add_argument('--disable-blink-features=AutomationControlled')
 
-        from selenium.webdriver.chrome.service import Service
         service = Service(chromedriver_path)
         self.driver = webdriver.Chrome(service=service, options=chrome_options)  # 默认Chrome浏览器
 
@@ -54,7 +76,8 @@ class Concert:
         print("***扫码成功***\n")
 
         # 将cookie写入damai_cookies.pkl文件中
-        pickle.dump(self.driver.get_cookies(), open("damai_cookies.pkl", "wb"))
+        with open(self.cookie_path, "wb") as cookie_file:
+            pickle.dump(self.driver.get_cookies(), cookie_file)
         print("***Cookie保存成功***")
         # 读取抢票目标页面
         self.driver.get(self.config.target_url)
@@ -64,7 +87,8 @@ class Concert:
         :return: 读取cookie
         """
         try:
-            cookies = pickle.load(open("damai_cookies.pkl", "rb"))
+            with open(self.cookie_path, "rb") as cookie_file:
+                cookies = pickle.load(cookie_file)
             for cookie in cookies:
                 cookie_dict = {
                     'domain': '.damai.cn',  # 域为大麦网的才为有效cookie
@@ -84,7 +108,7 @@ class Concert:
             self.driver.get(self.config.login_url)
             print('***开始登录***\n')
         elif self.login_method == 1:
-            if not os.path.exists('damai_cookies.pkl'):
+            if not os.path.exists(self.cookie_path):
                 # 没有cookie就获取
                 self.set_cookie()
             else:
@@ -179,19 +203,32 @@ class Concert:
         print("***开始轮询检测预订按钮***\n")
 
         clicked_booking = False
-        while not self._is_order_confirmation_page():
+        attempts = 0
+        max_retries = getattr(self.config, "max_retries", 1000)
+
+        while attempts < max_retries:
+            attempts += 1
+
             if clicked_booking:
                 if self._is_order_confirmation_page():
                     print('  ✓ 页面已跳转到订单确认页\n')
+                    self.commit_order()
                     break
                 elif '选座购买' in self.driver.title:
                     print('  ✓ 页面已跳转到选座购买页\n')
+                    self.choice_seat()
                     break
                 else:
                     # 根据快速模式调整等待时间
                     wait_time = 0.2 if self.config.fast_mode else 0.5
                     time.sleep(wait_time)
                     continue
+
+            if self._is_order_confirmation_page():
+                print('***进入订单确认页***\n')
+                self.status = 3
+                self.commit_order()
+                break
 
             try:
                 buy_button = self._get_element_text_safe('buy__button__text', By.CLASS_NAME)
@@ -216,19 +253,24 @@ class Concert:
                     text, current_text, locator, *condition = action
                     if current_text == text and (not condition or condition[0]()):
                         print(f'✓ 检测到按钮: {text}')
-                        self._click_element_safe(locator, By.CLASS_NAME)
-                        self.status = 3
-                        clicked_booking = True
-                        print('  等待页面跳转...\n')
-                        action_taken = True
+                        if self._click_element_safe(locator, By.CLASS_NAME):
+                            self.status = 3
+                            clicked_booking = True
+                            print('  等待页面跳转...\n')
+                            action_taken = True
                         break
 
                 if not action_taken and by_link in ("不，立即预订", "不，立即购买"):
                     print(f'✓ 检测到链接: {by_link}')
-                    self._click_element_safe('buy-link', By.CLASS_NAME)
-                    self.status = 3
-                    clicked_booking = True
-                    print('  等待页面跳转...\n')
+                    if self._click_element_safe('buy-link', By.CLASS_NAME):
+                        self.status = 3
+                        clicked_booking = True
+                        print('  等待页面跳转...\n')
+                        action_taken = True
+
+                # 已点击预订/购买按钮，下一轮等待跳转，切勿刷新取消跳转
+                if action_taken:
+                    continue
 
             except Exception as e:
                 print(e)
@@ -236,25 +278,33 @@ class Concert:
             # 检查页面类型
             if '选座购买' in self.driver.title:
                 self.choice_seat()
+                break
             elif self._is_order_confirmation_page():
                 print('***进入订单确认页***\n')
+                self.status = 3
                 self.commit_order()
+                break
             else:
                 print('***抢票未开始，刷新等待开始***\n')
                 # 根据快速模式调整刷新等待时间
                 refresh_wait = 0.3 if self.config.fast_mode else 1
                 time.sleep(refresh_wait)
                 self.driver.refresh()
+        else:
+            print(f'⚠ 已达到最大重试次数 ({max_retries})，停止轮询\n')
 
     def choice_seat(self):
         while self.driver.title == '选座购买':
             while self.is_element_exist('//*[@id="app"]/div[2]/div[2]/div[1]/div[2]/img'):
                 # 座位手动选择 选中座位之后//*[@id="app"]/div[2]/div[2]/div[1]/div[2]/img 就会消失
                 print('请快速选择您的座位！！！')
+                time.sleep(0.5)
             # 消失之后就会出现 //*[@id="app"]/div[2]/div[2]/div[2]/div
             while self.is_element_exist('//*[@id="app"]/div[2]/div[2]/div[2]/div'):
                 # 找到之后进行点击确认选座
                 self.driver.find_element(value='//*[@id="app"]/div[2]/div[2]/div[2]/button', by=By.XPATH).click()
+                time.sleep(0.2)
+            time.sleep(0.2)
 
     def _select_option_by_config(self, config_list, element_list, skip_keywords=None):
         """根据配置列表选择选项
@@ -571,8 +621,8 @@ class Concert:
             return user_selected
 
         try:
-            print(f"    尝试方法3: 点击包含用户名的元素")
-            xpath = f"//*[contains(text(), '{user}')]"
+            print("    尝试方法3: 点击包含用户名的元素")
+            xpath = f"//*[contains(text(), {_xpath_literal(user)})]"
             user_elements = self.driver.find_elements(By.XPATH, xpath)
 
             for elem in user_elements[:10]:
@@ -598,20 +648,21 @@ class Concert:
             return user_selected
 
         try:
-            print(f"    尝试方法4: 使用JavaScript查找并点击")
-            js_script = f"""
+            print("    尝试方法4: 使用JavaScript查找并点击")
+            js_script = """
+            var targetUser = arguments[0];
             var divs = document.getElementsByTagName('div');
             var targetDivs = [];
-            for (var i = 0; i < divs.length; i++) {{
-                if (divs[i].textContent.includes('{user}') &&
-                    divs[i].textContent.trim() === '{user}' &&
-                    divs[i].offsetParent !== null) {{
+            for (var i = 0; i < divs.length; i++) {
+                if (divs[i].textContent.includes(targetUser) &&
+                    divs[i].textContent.trim() === targetUser &&
+                    divs[i].offsetParent !== null) {
                     targetDivs.push(divs[i]);
-                }}
-            }}
+                }
+            }
             return targetDivs;
             """
-            target_divs = self.driver.execute_script(js_script)
+            target_divs = self.driver.execute_script(js_script, user)
 
             if not target_divs:
                 print(f"      未找到精确匹配 '{user}' 的div")
@@ -668,43 +719,44 @@ class Concert:
     def _select_users(self, ticket_count, users_to_select):
         """选择观演人员"""
         user_selected = 0
+        selected_users = []
+        unselected_users = []
+
+        selection_methods = (
+            self._try_select_user_method1,
+            self._try_select_user_method2,
+            self._try_select_user_method3,
+            self._try_select_user_method4,
+        )
 
         for i, user in enumerate(users_to_select):
-            # 使用循环索引 i 而不是 user_selected，避免计数错误
             print(f"  正在选择: {user} ({i + 1}/{ticket_count})")
 
-            # 尝试多种方法选择用户（如果已经选够了，就跳过）
             if user_selected >= ticket_count:
                 print(f"    ⚠ 已选够 {ticket_count} 人，跳过: {user}")
                 continue
 
-            # 尝试多种方法选择用户
-            new_user_selected = self._try_select_user_method1(user, users_to_select, user_selected)
-            if new_user_selected > user_selected:
-                user_selected = new_user_selected
-            else:
-                new_user_selected = self._try_select_user_method2(user, users_to_select, user_selected)
+            selected_this_user = False
+            for method in selection_methods:
+                new_user_selected = method(user, users_to_select, user_selected)
                 if new_user_selected > user_selected:
                     user_selected = new_user_selected
-                else:
-                    new_user_selected = self._try_select_user_method3(user, users_to_select, user_selected)
-                    if new_user_selected > user_selected:
-                        user_selected = new_user_selected
-                    else:
-                        new_user_selected = self._try_select_user_method4(user, users_to_select, user_selected)
-                        if new_user_selected > user_selected:
-                            user_selected = new_user_selected
+                    selected_users.append(user)
+                    selected_this_user = True
+                    break
 
-            if user_selected <= i:
+            if not selected_this_user:
+                unselected_users.append(user)
                 print(f"  ⚠ 未找到用户: {user}")
 
         print(f"\n***已选择 {user_selected}/{ticket_count} 个观众***")
 
-        if user_selected > 0:
-            print(f"  ✓ 已选择的观众: {users_to_select[:user_selected]}")
-        if user_selected < ticket_count:
-            print(f"  ⚠ 未选择的观众: {users_to_select[user_selected:ticket_count]}")
+        if selected_users:
+            print(f"  ✓ 已选择的观众: {selected_users}")
+        if unselected_users:
+            print(f"  ⚠ 未选择的观众: {unselected_users}")
         print()
+        return selected_users
 
     def _scan_submit_buttons(self):
         """扫描提交按钮"""
@@ -854,9 +906,6 @@ class Concert:
             time.sleep(self.config.page_load_delay)
         else:
             # 快速模式：使用显式等待，但等待足够时间让动态内容加载
-            from selenium.webdriver.support.ui import WebDriverWait
-            from selenium.webdriver.support import expected_conditions as EC
-            from selenium.webdriver.common.by import By
             try:
                 # 等待 body 元素
                 WebDriverWait(self.driver, 5).until(
@@ -1561,4 +1610,10 @@ class Concert:
         return self._select_quantity_on_page(platform="移动端")
 
     def finish(self):
-        self.driver.quit()
+        if getattr(self, "driver", None) is not None:
+            try:
+                self.driver.quit()
+            except Exception:
+                pass
+            finally:
+                self.driver = None
