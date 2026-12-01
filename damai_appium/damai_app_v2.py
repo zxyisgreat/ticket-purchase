@@ -6,7 +6,10 @@ __Description__ = "大麦app抢票自动化 - 优化版"
 __Created__ = 2025/09/13 19:27
 """
 
+import argparse
 import time
+from typing import Optional
+
 from appium import webdriver
 from appium.options.common.base import AppiumOptions
 from appium.webdriver.common.appiumby import AppiumBy
@@ -15,22 +18,26 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException, NoSuchElementException
 
-from config import Config
+try:
+    from .config import Config
+except ImportError:
+    from config import Config
 
 
 class DamaiBot:
-    def __init__(self):
-        self.config = Config.load_config()
-        self.driver = None
-        self.wait = None
-        self._setup_driver()
+    def __init__(self, config: Optional[Config] = None, driver=None, config_path: Optional[str] = None):
+        self.config = config if config is not None else Config.load_config(config_path)
+        self.driver = driver
+        self.wait = WebDriverWait(self.driver, 2) if self.driver is not None else None
+        if self.driver is None:
+            self._setup_driver()
 
     def _setup_driver(self):
         """初始化驱动配置"""
         capabilities = {
             "platformName": "Android",  # 操作系统
-            "platformVersion": "16",  # 系统版本
-            "deviceName": "emulator-5554",  # 设备名称
+            "platformVersion": self.config.platform_version,  # 系统版本
+            "deviceName": self.config.device_name,  # 设备名称
             "appPackage": "cn.damai",  # app 包名
             "appActivity": ".launcher.splash.SplashMainActivity",  # app 启动 Activity
             "unicodeKeyboard": True,  # 支持 Unicode 输入
@@ -64,6 +71,17 @@ class DamaiBot:
 
         # 极短的显式等待，抢票场景下速度优先
         self.wait = WebDriverWait(self.driver, 2)  # 从5秒减少到2秒
+
+    def _quit_driver(self):
+        """安全关闭 Appium 驱动，避免重复 quit 或 None 异常。"""
+        if self.driver is not None:
+            try:
+                self.driver.quit()
+            except Exception:
+                pass
+            finally:
+                self.driver = None
+                self.wait = None
 
     def ultra_fast_click(self, by, value, timeout=1.5):
         """超快速点击 - 适合抢票场景"""
@@ -144,6 +162,28 @@ class DamaiBot:
                 continue
         return False
 
+    def _select_price(self) -> bool:
+        """选择票价：优先按容器内 price_index 点击，失败时回退到文本匹配。"""
+        try:
+            price_container = self.wait.until(
+                EC.presence_of_element_located((By.ID, 'cn.damai:id/project_detail_perform_price_flowlayout'))
+            )
+            target_price = price_container.find_element(
+                AppiumBy.ANDROID_UIAUTOMATOR,
+                f'new UiSelector().className("android.widget.FrameLayout").index({self.config.price_index}).clickable(true)'
+            )
+            self.driver.execute_script('mobile: clickGesture', {'elementId': target_price.id})
+            return True
+        except Exception as e:
+            print(f"按索引选择票价失败，尝试文本匹配: {e}")
+            if self.config.price:
+                return self.smart_wait_and_click(
+                    AppiumBy.ANDROID_UIAUTOMATOR,
+                    f'new UiSelector().textContains("{self.config.price}")',
+                    [(By.XPATH, f'//*[contains(@text,"{self.config.price}")]')],
+                )
+            return False
+
     def run_ticket_grabbing(self):
         """执行抢票主流程"""
         try:
@@ -174,33 +214,9 @@ class DamaiBot:
 
             # 3. 票价选择 - 优化查找逻辑
             print("选择票价...")
-            try:
-                # 直接尝试点击，不等待容器，实际每次都失败，只能等待
-                price_container = self.driver.find_element(By.ID, 'cn.damai:id/project_detail_perform_price_flowlayout')
-                # price_container = self.wait.until(  # 等待找到容器
-                #     EC.presence_of_element_located((By.ID, 'cn.damai:id/project_detail_perform_price_flowlayout')))
-                # 在容器内找 index=1 且 clickable="true" 的 FrameLayout【因为799元的票价是排在第二的，但是page里text是空的被隐藏了】
-                target_price = price_container.find_element(
-                    AppiumBy.ANDROID_UIAUTOMATOR,
-                    f'new UiSelector().className("android.widget.FrameLayout").index({self.config.price_index}).clickable(true)'
-                )
-                self.driver.execute_script('mobile: clickGesture', {'elementId': target_price.id})
-            except Exception as e:
-                print(f"票价选择失败，启动备用方案: {e}")
-                # 备用方案
-                # 先找到大容器
-                price_container = self.wait.until(
-                    EC.presence_of_element_located((By.ID, 'cn.damai:id/project_detail_perform_price_flowlayout')))
-                # 在容器内找 index=1 且 clickable="true" 的 FrameLayout【因为799元的票价是排在第二的，但是page里text是空的被隐藏了】
-                target_price = price_container.find_element(
-                    AppiumBy.ANDROID_UIAUTOMATOR,
-                    f'new UiSelector().className("android.widget.FrameLayout").index({self.config.price_index}).clickable(true)'
-                )
-                self.driver.execute_script('mobile: clickGesture', {'elementId': target_price.id})
-
-                # if not self.ultra_fast_click(AppiumBy.ANDROID_UIAUTOMATOR,
-                #                              'new UiSelector().textMatches(".*799.*|.*\\d+元.*")'):
-                #     return False
+            if not self._select_price():
+                print("票价选择失败")
+                return False
 
             # 4. 数量选择
             print("选择数量...")
@@ -209,7 +225,7 @@ class DamaiBot:
                 if clicks_needed > 0:
                     try:
                         plus_button = self.driver.find_element(By.ID, 'img_jia')
-                        for i in range(clicks_needed):
+                        for _ in range(clicks_needed):
                             rect = plus_button.rect
                             x = rect['x'] + rect['width'] // 2
                             y = rect['y'] + rect['height'] // 2
@@ -222,10 +238,6 @@ class DamaiBot:
                     except Exception as e:
                         print(f"快速点击加号失败: {e}")
 
-            # if self.driver.find_elements(by=By.ID, value='layout_num') and self.config.users is not None:
-            #     for i in range(len(self.config.users) - 1):
-            #         self.driver.find_element(by=By.ID, value='img_jia').click()
-
             # 5. 确定购买
             print("确定购买...")
             if not self.ultra_fast_click(By.ID, "btn_buy_view"):
@@ -236,17 +248,19 @@ class DamaiBot:
             print("选择用户...")
             user_clicks = [(AppiumBy.ANDROID_UIAUTOMATOR, f'new UiSelector().text("{user}")') for user in
                            self.config.users]
-            # self.batch_click(user_clicks, delay=0.05)  # 极短延迟
             self.ultra_batch_click(user_clicks)
 
-            # 7. 提交订单
-            print("提交订单...")
-            submit_selectors = [
-                (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().text("立即提交")'),
-                (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().textMatches(".*提交.*|.*确认.*")'),
-                (By.XPATH, '//*[contains(@text,"提交")]')
-            ]
-            self.smart_wait_and_click(*submit_selectors[0], submit_selectors[1:])
+            # 7. 提交订单（严格遵循 if_commit_order 配置）
+            if self.config.if_commit_order:
+                print("提交订单...")
+                submit_selectors = [
+                    (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().text("立即提交")'),
+                    (AppiumBy.ANDROID_UIAUTOMATOR, 'new UiSelector().textMatches(".*提交.*|.*确认.*")'),
+                    (By.XPATH, '//*[contains(@text,"提交")]')
+                ]
+                self.smart_wait_and_click(*submit_selectors[0], submit_selectors[1:])
+            else:
+                print("已跳过自动提交订单（if_commit_order=false），请手动确认提交")
 
             end_time = time.time()
             print(f"抢票流程完成，耗时: {end_time - start_time:.2f}秒")
@@ -257,32 +271,39 @@ class DamaiBot:
             return False
         finally:
             time.sleep(1)  # 给最后的操作一点时间
-            self.driver.quit()
+            self._quit_driver()
 
-    def run_with_retry(self, max_retries=3):
+    def run_with_retry(self, max_retries: Optional[int] = None):
         """带重试机制的抢票"""
-        for attempt in range(max_retries):
+        retries = max_retries if max_retries is not None else self.config.max_retries
+        for attempt in range(retries):
             print(f"第 {attempt + 1} 次尝试...")
+            if self.driver is None:
+                self._setup_driver()
             if self.run_ticket_grabbing():
                 print("抢票成功！")
                 return True
             else:
                 print(f"第 {attempt + 1} 次尝试失败")
-                if attempt < max_retries - 1:
+                if attempt < retries - 1:
                     print("2秒后重试...")
                     time.sleep(2)
-                    # 重新初始化驱动
-                    try:
-                        self.driver.quit()
-                    except:
-                        pass
-                    self._setup_driver()
+                    self._quit_driver()
 
         print("所有尝试均失败")
         return False
 
 
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="大麦 App 抢票脚本（优化版）")
+    parser.add_argument("-c", "--config", dest="config_path", default=None, help="配置文件路径")
+    parser.add_argument("--retries", type=int, default=None, help="最大重试次数")
+    args = parser.parse_args(argv)
+
+    bot = DamaiBot(config_path=args.config_path)
+    bot.run_with_retry(max_retries=args.retries)
+
+
 # 使用示例
 if __name__ == "__main__":
-    bot = DamaiBot()
-    bot.run_with_retry(max_retries=3)
+    main()

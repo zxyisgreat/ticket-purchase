@@ -6,61 +6,57 @@
 """
 
 import os
-import re
-import subprocess
 import sys
+
+try:
+    from .check_environment import (
+        _find_chrome,
+        _get_chromedriver_paths,
+        _get_version_from_output,
+        _run_command_get_version,
+    )
+except ImportError:
+    from check_environment import (
+        _find_chrome,
+        _get_chromedriver_paths,
+        _get_version_from_output,
+        _run_command_get_version,
+    )
 
 
 def get_version(output):
     """从输出中提取版本号"""
-    match = re.search(r'(\d+)\.', output)
-    return match.group(1) if match else None
+    return _get_version_from_output(output)
 
 
 def run_command(cmd):
     """运行命令并获取输出"""
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        if result.returncode == 0:
-            return result.stdout.strip()
-    except Exception:
-        pass
-    return None
+    return _run_command_get_version(cmd)
 
 
 def check_chrome():
     """检查 Chrome 浏览器"""
     print("检查 Chrome 浏览器...")
-    chrome_path = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    chrome_path, version_str, chrome_version = _find_chrome()
 
-    if not os.path.exists(chrome_path):
+    if not chrome_path:
         print("  ✗ 未找到 Chrome 浏览器")
         print("  请安装: https://www.google.com/chrome/")
         return None
 
-    version = run_command([chrome_path, "--version"])
-    if version:
-        print(f"  ✓ {version}")
-        return get_version(version)
-    else:
-        print("  ✗ 无法获取版本")
-        return None
+    print(f"  ✓ {version_str}")
+    print(f"  ✓ 路径: {chrome_path}")
+    return chrome_version
 
 
 def check_chromedriver(chrome_version):
     """检查 ChromeDriver"""
     print("\n检查 ChromeDriver...")
 
-    # 检查系统路径中的 chromedriver
-    paths = [
-        "/opt/homebrew/bin/chromedriver",
-        "/usr/local/bin/chromedriver",
-    ]
-
     found = False
     driver_version = None
 
-    for path in paths:
+    for path in _get_chromedriver_paths():
         if os.path.exists(path) or os.path.islink(path):
             version = run_command([path, "--version"])
             if version:
@@ -73,8 +69,9 @@ def check_chromedriver(chrome_version):
     if not found:
         print("  ✗ 未找到 ChromeDriver")
         print("\n安装方法:")
-        print("  方案1 (推荐): brew install --cask chromedriver")
-        print("  方案2: 手动下载 https://googlechromelabs.github.io/chrome-for-testing/")
+        print("  方案1 (推荐): pip install chromedriver-autoinstaller")
+        print("  方案2 (macOS): brew install --cask chromedriver")
+        print("  方案3: 手动下载 https://googlechromelabs.github.io/chrome-for-testing/")
         return None
 
     # 检查版本匹配
@@ -83,14 +80,13 @@ def check_chromedriver(chrome_version):
             print(f"  ✓ 版本匹配 (Chrome {chrome_version} = ChromeDriver {driver_version})")
             return True
         else:
-            print(f"  ✗ 版本不匹配!")
+            print("  ✗ 版本不匹配!")
             print(f"    Chrome: {chrome_version}")
             print(f"    ChromeDriver: {driver_version}")
             print("\n解决方案:")
             print("  方案1: 更新 Chrome 到最新版本")
-            print("  方案2: 卸载并重新安装 ChromeDriver")
-            print("    brew uninstall --cask chromedriver")
-            print("    brew install --cask chromedriver")
+            print("  方案2: 重新安装匹配的 ChromeDriver")
+            print("    pip install --upgrade chromedriver-autoinstaller")
             return False
 
     return None
@@ -100,7 +96,7 @@ def check_autoinstaller():
     """检查自动安装器"""
     print("\n检查 chromedriver-autoinstaller...")
     try:
-        import chromedriver_autoinstaller
+        import chromedriver_autoinstaller  # noqa: F401
         print("  ✓ chromedriver-autoinstaller 已安装")
         return True
     except ImportError:
@@ -131,9 +127,9 @@ def main():
         if driver_match is False:
             print("  1. 版本不匹配，选择:")
             print("     - 更新 Chrome: 在 Chrome 中打开 设置 → 关于 Chrome")
-            print("     - 或重装 ChromeDriver: brew reinstall --cask chromedriver")
+            print("     - 或更新 ChromeDriver 到匹配版本")
         else:
-            print("  1. 安装 ChromeDriver: brew install --cask chromedriver")
+            print("  1. 安装 ChromeDriver 或 chromedriver-autoinstaller")
 
         if not has_autoinstaller:
             print("  2. 安装自动安装器: pip install chromedriver-autoinstaller")

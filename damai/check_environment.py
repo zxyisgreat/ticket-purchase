@@ -5,6 +5,7 @@
 在运行抢票脚本前，使用此脚本检查环境是否配置正确
 """
 
+import ntpath
 import os
 import re
 import shutil
@@ -56,9 +57,9 @@ def _get_chrome_paths():
     paths = [
         os.environ.get("CHROME_PATH"),
         os.environ.get("GOOGLE_CHROME_BIN"),
-        os.path.join(program_files, "Google", "Chrome", "Application", "chrome.exe"),
-        os.path.join(program_files_x86, "Google", "Chrome", "Application", "chrome.exe"),
-        os.path.join(local_appdata, "Google", "Chrome", "Application", "chrome.exe") if local_appdata else None,
+        ntpath.join(program_files, "Google", "Chrome", "Application", "chrome.exe"),
+        ntpath.join(program_files_x86, "Google", "Chrome", "Application", "chrome.exe"),
+        ntpath.join(local_appdata, "Google", "Chrome", "Application", "chrome.exe") if local_appdata else None,
         "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
         "/usr/bin/google-chrome",
@@ -171,8 +172,8 @@ def check_python_version():
     version = sys.version_info
     print(f"  当前版本: {version.major}.{version.minor}.{version.micro}")
 
-    if version.major < 3 or (version.major == 3 and version.minor < 7):
-        print("  ✗ 需要 Python 3.7 或更高版本")
+    if version.major < 3 or (version.major == 3 and version.minor < 8):
+        print("  ✗ 需要 Python 3.8 或更高版本")
         return False
     print("  ✓ Python 版本符合要求\n")
     return True
@@ -182,18 +183,18 @@ def check_dependencies():
     """检查依赖包"""
     print("依赖包检查...")
     dependencies = {
-        'selenium': 'Selenium WebDriver',
-        'webdriver_manager': 'WebDriver Manager',
+        'selenium': ('Selenium WebDriver', 'selenium'),
+        'chromedriver_autoinstaller': ('ChromeDriver Auto-Installer', 'chromedriver-autoinstaller'),
     }
 
     missing = []
-    for package, description in dependencies.items():
+    for module_name, (description, pip_name) in dependencies.items():
         try:
-            __import__(package)
-            print(f"  ✓ {description} ({package})")
+            __import__(module_name)
+            print(f"  ✓ {description} ({module_name})")
         except ImportError:
-            print(f"  ✗ {description} ({package}) 未安装")
-            missing.append(package)
+            print(f"  ✗ {description} ({module_name}) 未安装")
+            missing.append(pip_name)
 
     if missing:
         print(f"\n  安装命令: pip install {' '.join(missing)}\n")
@@ -320,36 +321,30 @@ def get_chromedriver_path():
         raise RuntimeError(f"ChromeDriver 安装失败: {e}")
 
 
-def check_config_file():
+def check_config_file(config_path=None):
     """检查配置文件"""
     print("配置文件检查...")
-    config_file = 'config.json'
+    try:
+        from .config import Config, ConfigError
+    except ImportError:
+        from config import Config, ConfigError
 
-    if not os.path.exists(config_file):
-        print(f"  ✗ 未找到配置文件: {config_file}")
-        print(f"  请先创建配置文件")
+    resolved_path = Config.resolve_config_path(config_path)
+
+    if not resolved_path.exists():
+        print(f"  ✗ 未找到配置文件: {resolved_path}")
+        print("  请先创建配置文件")
         print()
         return False
 
     try:
-        import json
-        with open(config_file, 'r', encoding='utf-8') as f:
-            config = json.load(f)
-        print(f"  ✓ 配置文件存在: {config_file}")
-
-        required_fields = ['index_url', 'login_url', 'target_url', 'users']
-        missing_fields = [field for field in required_fields if field not in config]
-
-        if missing_fields:
-            print(f"  ✗ 缺少必需字段: {', '.join(missing_fields)}")
-            print()
-            return False
-
-        print(f"  ✓ 必需字段完整")
-        print(f"  ✓ 观众人数: {len(config['users'])} 人")
+        config = Config.from_file(resolved_path)
+        print(f"  ✓ 配置文件存在: {resolved_path}")
+        print("  ✓ 必需字段完整")
+        print(f"  ✓ 观众人数: {len(config.users)} 人")
         print()
         return True
-    except Exception as e:
+    except (ConfigError, Exception) as e:
         print(f"  ✗ 配置文件错误: {e}")
         print()
         return False
